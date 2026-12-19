@@ -1,13 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { store, DAY_MS } from './store';
+import { store } from './store';
+import { StoreError } from './store-contract';
 import { validateTarget } from './probe';
 import type { Monitor, MonitorInput } from './types';
 
-export class ApiError extends Error {
-  constructor(message: string, readonly status = 400) {
-    super(message);
-  }
-}
+export class ApiError extends StoreError {}
 
 function string(value: unknown, label: string, max: number, required = true) {
   if (typeof value !== 'string' || value.trim().length > max || (required && !value.trim())) {
@@ -49,68 +46,35 @@ async function validate(value: unknown, base: MonitorInput = defaults): Promise<
 }
 
 export async function getMonitor(id: string) {
-  const { monitors } = await store.read();
-  const monitor = monitors.find(item => item.id === id);
-  if (!monitor) throw new ApiError('Monitor not found.', 404);
-  return monitor;
+  const result = await store.getMonitor(id);
+  if (!result) throw new ApiError('Monitor not found.', 404);
+  return result.monitor;
 }
 
 export async function createMonitor(value: unknown) {
   const input = await validate(value);
-  return store.update(state => {
-    const now = new Date().toISOString();
-    const monitor: Monitor = {
-      ...input, id: randomUUID(), createdAt: now, status: 'unknown', consecutiveFailures: 0,
-      lastCheckedAt: null, nextCheckAt: input.paused ? null : now, lastLatencyMs: null,
-      lastStatusCode: null, lastError: null, sslExpiresAt: null,
-    };
-    state.monitors.push(monitor);
-    state.revisions[monitor.id] = randomUUID();
-    return monitor;
-  });
+  const now = new Date().toISOString();
+  const monitor: Monitor = {
+    ...input, id: randomUUID(), createdAt: now, status: 'unknown', consecutiveFailures: 0,
+    lastCheckedAt: null, nextCheckAt: input.paused ? null : now, lastLatencyMs: null,
+    lastStatusCode: null, lastError: null, sslExpiresAt: null,
+  };
+  return store.createMonitor(monitor, randomUUID());
 }
 
 export async function updateMonitor(id: string, value: unknown) {
-  const snapshot = await store.read();
-  const base = snapshot.monitors.find(item => item.id === id);
-  if (!base) throw new ApiError('Monitor not found.', 404);
-  const revision = snapshot.revisions[id];
-  const input = await validate(value, base);
-  return store.update(state => {
-    const monitor = state.monitors.find(item => item.id === id);
-    if (!monitor) throw new ApiError('Monitor not found.', 404);
-    if (state.revisions[id] !== revision) throw new ApiError('Monitor changed. Refresh and try again.', 409);
-    const targetChanged = monitor.url !== input.url;
-    Object.assign(monitor, input);
-    if (targetChanged) {
-      // A changed URL represents a new target, so discard the old target's health.
-      Object.assign(monitor, { status: 'unknown', consecutiveFailures: 0, lastCheckedAt: null, lastLatencyMs: null, lastStatusCode: null, lastError: null, sslExpiresAt: null });
-      state.checks = state.checks.filter(item => item.monitorId !== id);
-      for (const incident of state.incidents) {
-        if (incident.monitorId === id && !incident.resolvedAt) incident.resolvedAt = new Date().toISOString();
-      }
-    }
-    monitor.nextCheckAt = monitor.paused ? null : new Date().toISOString();
-    state.revisions[id] = randomUUID();
-    return monitor;
-  });
+  const snapshot = await store.getMonitor(id);
+  if (!snapshot) throw new ApiError('Monitor not found.', 404);
+  const input = await validate(value, snapshot.monitor);
+  return store.updateMonitor(id, snapshot.revision, input, randomUUID(), new Date().toISOString());
 }
 
 export async function deleteMonitor(id: string) {
-  await store.update(state => {
-    if (!state.monitors.some(monitor => monitor.id === id)) throw new ApiError('Monitor not found.', 404);
-    state.monitors = state.monitors.filter(item => item.id !== id);
-    state.checks = state.checks.filter(item => item.monitorId !== id);
-    for (const incident of state.incidents) {
-      if (incident.monitorId === id && !incident.resolvedAt) incident.resolvedAt = new Date().toISOString();
-    }
-    delete state.revisions[id];
-  });
+  await store.deleteMonitor(id, new Date().toISOString());
 }
 
 export async function history(id: string, hours: number) {
   await getMonitor(id);
   if (!Number.isFinite(hours) || hours < 1 || hours > 168) throw new ApiError('Hours must be between 1 and 168.');
-  const cutoff = Date.now() - hours / 24 * DAY_MS;
-  return (await store.read()).checks.filter(item => item.monitorId === id && Date.parse(item.checkedAt) >= cutoff);
+  return store.history(id, hours);
 }

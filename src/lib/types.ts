@@ -59,4 +59,5 @@ export interface DashboardData {
   notifications: NotificationEvent[];
   serverTime: string;
   webhookConfigured: boolean;
+  storageBackend?: 'json' | 'postgres';
 }

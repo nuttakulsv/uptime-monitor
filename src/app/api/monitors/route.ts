@@ -5,7 +5,7 @@ import { store } from '@/lib/store';
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
-  return handle(async () => json((await store.read()).monitors));
+  return handle(async () => json(await store.listMonitors()));
 }
 
 export async function POST(request: Request) {

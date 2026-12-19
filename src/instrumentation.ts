@@ -1,6 +1,11 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs') {
-    const { startScheduler } = await import('./lib/scheduler');
-    startScheduler();
+    const { store } = await import('./lib/store');
+    await store.initialize();
+    console.info('Uptime monitor storage:', store.backend);
+    if (process.env.MONITOR_SCHEDULER_ENABLED !== 'false') {
+      const { startScheduler } = await import('./lib/scheduler');
+      startScheduler();
+    }
   }
 }

@@ -2,7 +2,7 @@
 
 ระบบติดตามเว็บไซต์และ HTTP API ของลูกค้าหลายรายในหน้าเดียว สร้างด้วย Next.js App Router และ TypeScript
 
-**Draft 1** ใช้ไฟล์ JSON เป็นที่เก็บข้อมูลบนเครื่อง เซิร์ฟเวอร์ตรวจสอบเว็บไซต์ตามรอบเวลาและบันทึกผลไว้แม้ปิดหน้า Dashboard
+**Draft 2** รองรับ PostgreSQL สำหรับจัดเก็บข้อมูลและประสานการตรวจสอบระหว่างหลาย Node.js process พร้อมโหมด JSON เดิมสำหรับใช้งานบนเครื่อง เซิร์ฟเวอร์ตรวจสอบเว็บไซต์ตามรอบเวลาและบันทึกผลไว้แม้ปิดหน้า Dashboard
 
 ## เริ่มใช้งาน
 
@@ -24,7 +24,7 @@ npm start
 
 หากพอร์ต 3000 ถูกใช้งานอยู่ ให้เพิ่ม `-- --port 3100` หลังคำสั่ง `npm run dev` หรือ `npm start`
 
-## ความสามารถใน Draft 1
+## ความสามารถ
 
 - เพิ่ม แก้ไข ลบ พัก และเปิดการตรวจสอบ URL อีกครั้ง หรือสั่ง Check now
 - ตรวจด้วย HTTP GET ตามช่วงเวลาที่กำหนด ค่าเริ่มต้นทุก 60 วินาที พร้อมกำหนด timeout และจำนวนครั้งที่ล้มเหลวติดต่อกันก่อนแจ้งเตือน
@@ -37,6 +37,83 @@ npm start
 
 การตรวจ HTTP ใช้สถานะ 2xx เป็นผลสำเร็จหลังติดตาม redirect สูงสุด 5 ครั้ง รวมถึงการวัด latency จนได้รับ response headers ถ้าต้องตรวจสอบการทำงานระดับธุรกิจ เช่น ระบบชำระเงินหรือ login ควรเลือก health endpoint ที่เหมาะสม
 
+## ใช้งาน PostgreSQL
+
+เลือกวิธีเริ่มฐานข้อมูลในเครื่องอย่างใดอย่างหนึ่ง ฐานข้อมูลทั้งสองแบบใช้ค่าการเชื่อมต่อสำหรับ development ชุดเดียวกัน
+
+**PostgreSQL ผ่าน Node.js** สำหรับเครื่องที่รองรับ native binary ของ Embedded Postgres และไม่ต้องติดตั้ง Docker
+
+```bash
+npm ci
+npm run db:local
+```
+
+เปิด terminal นี้ไว้เพื่อให้ PostgreSQL ทำงานต่อเนื่อง ไฟล์ฐานข้อมูลอยู่ที่ `data/postgres` เมื่อหยุดด้วย Ctrl+C แล้วเริ่มอีกครั้ง ข้อมูลเดิมจะยังอยู่
+
+**PostgreSQL ผ่าน Docker Compose**
+
+```bash
+docker compose up -d postgres
+docker compose ps
+```
+
+รอให้ service มีสถานะ healthy ฐานข้อมูลใช้ persistent volume `pulsewatch-postgres` และรับการเชื่อมต่อจาก localhost
+
+จากนั้นในอีก terminal ให้สร้างไฟล์ตั้งค่า (หากมี `.env.local` อยู่แล้ว ให้แก้ไขไฟล์เดิม) และเปิดบรรทัด `DATABASE_URL` ตามตัวอย่าง
+
+```bash
+cp .env.example .env.local
+```
+
+```dotenv
+DATABASE_URL=postgresql://pulsewatch:pulsewatch-local@127.0.0.1:5432/pulsewatch
+```
+
+```bash
+npm run db:migrate
+npm run dev
+```
+
+คำสั่ง `db:migrate` สามารถเรียกซ้ำได้ โดยฐานข้อมูลบันทึก migration ที่ทำสำเร็จไว้แล้ว ระบบจะตรวจ migration เมื่อเริ่มต้นใช้งาน PostgreSQL ด้วย หากใช้ PostgreSQL ที่มีอยู่แล้ว ให้กำหนด `DATABASE_URL` ของฐานข้อมูลนั้นและใช้บัญชีที่มีสิทธิ์สร้าง schema และใช้งานตาราง ค่ารหัสผ่านตัวอย่างมีไว้สำหรับ development เท่านั้น
+
+หากต้องเปลี่ยนพอร์ตหรือรหัสผ่านของ local database ก่อนเริ่มครั้งแรก ให้กำหนด environment variables `POSTGRES_PORT` หรือ `POSTGRES_PASSWORD` ใน shell และปรับ `DATABASE_URL` ให้ตรงกัน ฐานข้อมูลที่สร้างแล้วจะเก็บรหัสผ่านเดิมจนกว่าจะเปลี่ยนใน PostgreSQL
+
+หากไม่ได้กำหนด `DATABASE_URL` ระบบจะใช้ JSON ตามเดิม หากกำหนดแล้วแต่เชื่อมต่อไม่ได้ ระบบจะแจ้งข้อผิดพลาดโดยไม่สลับไปเขียน JSON
+
+### แยก process สำหรับ Worker
+
+โดยปกติ Next.js จะตรวจสอบเว็บไซต์และส่ง webhook โดยอัตโนมัติ หากต้องการให้ระบบตรวจสอบต่อได้แม้หยุด web server ให้แยก Worker เป็นอีก process โดยใช้ PostgreSQL และการตั้งค่าเดียวกัน
+
+```bash
+npm run worker
+```
+
+เปิด Worker นี้ไว้ แล้วเริ่ม web server ในอีก terminal พร้อมปิด scheduler ของฝั่งเว็บ
+
+```bash
+MONITOR_SCHEDULER_ENABLED=false npm run dev
+```
+
+สำหรับ production ใช้ `MONITOR_SCHEDULER_ENABLED=false npm start` หลังจาก build แล้ว ฝั่งเว็บยังแสดง Dashboard และสั่ง Check now ได้ตามเดิม ส่วน Worker จะตรวจตามรอบเวลาและส่ง webhook ต่อเนื่องเมื่อเว็บหยุด โดยไม่ต้องเปิด Dashboard
+
+### ย้ายข้อมูลจาก Draft 1
+
+1. หยุด Next.js และ process ทั้งหมดที่ใช้ไฟล์ JSON เดิม เพื่อให้ snapshot คงที่
+2. สำรองไฟล์ `data/state.json` (หรือไฟล์จาก `MONITOR_DATA_DIR` ที่ตั้งค่าไว้)
+3. เริ่ม PostgreSQL และกำหนด `DATABASE_URL` ตามขั้นตอนด้านบน โดยใช้ฐานข้อมูลใหม่ที่ยังไม่มีข้อมูล monitor
+4. รัน migration และ import
+
+```bash
+npm run db:migrate
+npm run db:import
+```
+
+สามารถระบุไฟล์สำรองโดยตรงได้ด้วย `npm run db:import -- /path/to/state.json`
+
+ตัวนำเข้าจะตรวจสอบข้อมูลก่อนบันทึกใน transaction เดียว รักษา ID, เวลา, สถานะ monitor, ประวัติ check, incident, notification, revision ที่มีอยู่ และคิว webhook ที่ยังรอส่งพร้อมจำนวนครั้งที่เคยพยายามส่ง ถ้าข้อมูลรุ่นเดิมไม่มี revision ระบบจะสร้างให้ใหม่ การ import ไฟล์เดิมทุกไบต์ซ้ำจะไม่มีผลต่อข้อมูลในฐานข้อมูล แม้ monitor ถูกลบหรือ webhook ถูกส่งไปแล้ว หากเป็นไฟล์ที่ต่างจากเดิมหรือฐานข้อมูลมีข้อมูลอยู่ ระบบจะปฏิเสธการ import เพื่อป้องกันการเขียนทับข้อมูล ไฟล์ต้นทางจะยังคงอยู่โดยไม่ถูกแก้ไข
+
+เมื่อ import สำเร็จ ให้เริ่ม Next.js ด้วย `npm run dev` หรือ `npm run build` และ `npm start` แล้วตรวจดู Dashboard
+
 ## การตั้งค่า
 
 คัดลอกไฟล์ตัวอย่างแล้วปรับค่าได้ตามต้องการ
@@ -47,8 +124,10 @@ cp .env.example .env.local
 
 | Environment variable | ความหมาย |
 | --- | --- |
-| `MONITOR_DATA_DIR` | โฟลเดอร์สำหรับไฟล์ `state.json` ค่าเริ่มต้น `data` |
+| `DATABASE_URL` | Connection string ของ PostgreSQL หากไม่ได้กำหนดจะใช้ JSON |
+| `MONITOR_DATA_DIR` | โฟลเดอร์สำหรับไฟล์ `state.json` และนำเข้าข้อมูล ค่าเริ่มต้น `data` |
 | `MONITOR_WEBHOOK_URL` | URL ของระบบรับ webhook ที่ผู้ใช้ตั้งค่าไว้ (ไม่บังคับ) |
+| `MONITOR_SCHEDULER_ENABLED` | ตั้งเป็น `false` ใน web process เพื่อใช้ Worker แยก ค่าเริ่มต้นคือเปิด scheduler ใน web process |
 | `MONITOR_ALLOW_PRIVATE` | ตั้งเป็น `true` เพื่ออนุญาตการตรวจ URL ใน private network หรือ localhost |
 
 ระบบ webhook ส่ง HTTP POST พร้อม JSON event เช่น
@@ -64,7 +143,7 @@ cp .env.example .env.local
 }
 ```
 
-Webhook มีคิวจัดเก็บในไฟล์สำหรับ retry สูงสุด 3 ครั้ง พร้อม header `Idempotency-Key` ให้ receiver ใช้ deduplicate event ด้วย ID เดิม
+Webhook มีคิวแบบ persistent ทั้งใน PostgreSQL และ JSON สำหรับส่งสูงสุด 3 attempts พร้อม retry เมื่อเกิด network error, HTTP 429 หรือ 5xx และ header `Idempotency-Key` ให้ receiver ใช้ deduplicate event ด้วย ID เดิม หาก process หยุดระหว่างส่ง webhook ระบบอาจส่ง event เดิมอีกครั้งเมื่อทำงานต่อ
 
 ใช้ webhook receiver ของตนเอง หรือ adapter สำหรับช่องทางแจ้งเตือนที่ต้องการ เช่น LINE, Discord, Slack หรือ email API ซึ่งแต่ละบริการมีรูปแบบ payload และการยืนยันตัวตนต่างกัน
 
@@ -76,15 +155,21 @@ flowchart LR
   API --> Store["MonitorStore"]
   Worker["Scheduler / Probe"] --> Store
   Worker --> Target["HTTP(S) websites / APIs"]
+  Store --> PG["PostgreSQL"]
   Store --> JSON["data/state.json"]
   Worker --> Webhook["Notification webhook"]
 ```
 
 - `src/app/` — Dashboard และ HTTP API
 - `src/lib/types.ts` — สัญญาข้อมูลของ monitor, check, incident และ notification
-- `src/lib/store.ts` — Storage abstraction และ JSON persistence
+- `src/lib/store.ts` — เลือก storage backend
+- `src/lib/json-store.ts` — JSON persistence
+- `src/lib/postgres-store.ts` — PostgreSQL persistence และ transaction สำหรับการตรวจและส่ง webhook
+- `db/migrations/` — PostgreSQL schema migrations
+- `scripts/import-json.ts` — นำเข้าข้อมูล Draft 1
 - `src/lib/probe.ts` — HTTP(S) probe
 - `src/instrumentation.ts` — เริ่ม background monitoring ใน Node.js runtime
+- `scripts/worker.ts` — รัน scheduler เป็น process แยก
 
 ### API
 
@@ -101,7 +186,9 @@ flowchart LR
 
 ## ขอบเขตการใช้งาน
 
-Draft 1 ออกแบบสำหรับ Next.js แบบ long-running Node.js process 1 instance บนเครื่องของผู้ใช้งาน ให้เก็บโฟลเดอร์ข้อมูลไว้บน persistent disk และเปิด process ไว้ตลอดเวลาที่ต้องการตรวจสอบ เมื่อปิด process การตรวจและส่ง webhook จะหยุดลง
+ระบบออกแบบสำหรับ Next.js แบบ long-running Node.js process โดย scheduler ทำงานเบื้องหลังและประสานงานผ่าน storage ในโหมด PostgreSQL สามารถเปิดหลาย instance ที่เชื่อมต่อฐานข้อมูลเดียวกันได้ โดยใช้ transaction, lease ที่มีวันหมดอายุ และ revision เพื่อป้องกันการบันทึกผลซ้ำ การบันทึกผลตรวจจากการตั้งค่าเก่า และการเปิด incident ซ้ำ หาก process หยุดกะทันหัน instance อื่นจะรับงานต่อได้เมื่อ lease หมดอายุ การตรวจและการส่ง webhook จะหยุดลงเมื่อไม่มี process ทำงานอยู่
+
+โหมด JSON รองรับ process เดียว ให้เก็บโฟลเดอร์ข้อมูลไว้บน persistent disk สำหรับโหมด PostgreSQL ให้เก็บข้อมูลฐานข้อมูลบน persistent storage และสำรองข้อมูลตามรอบที่เหมาะสม
 
 Dashboard และ API รับการเชื่อมต่อบน loopback โดยค่าเริ่มต้น ในดราฟนี้ยังไม่มีการยืนยันตัวตน หากเปิดให้ทีมใช้งานผ่านเครือข่าย ควรเพิ่ม authentication และ authorization ก่อน
 
@@ -109,11 +196,12 @@ Uptime 24 ชั่วโมงเป็นสัดส่วนของผล�
 
 ## Draft 2 — PostgreSQL
 
-1. เพิ่ม PostgreSQL schema สำหรับ `monitors`, `checks`, `incidents` และ `notification_outbox` พร้อม indexes สำหรับการค้นตาม monitor และเวลา
-2. ใช้ PostgreSQL แทน JSON store ผ่าน storage abstraction และสร้างตัวนำเข้าข้อมูลโดยรักษา ID และเวลาเดิม
-3. แยก scheduler เป็น worker พร้อม transaction และ locking เพื่อให้รองรับหลาย instance โดยไม่ตรวจหรือเปิด incident ซ้ำ
-4. เพิ่มระบบบัญชี การแบ่งทีม/ลูกค้า และสิทธิ์เข้าถึง
-5. เพิ่ม retention policy, รายงาน SLA, latency percentiles และช่องทางแจ้งเตือนที่ตั้งค่าได้รายลูกค้า
+- PostgreSQL schema สำหรับ `monitors`, `checks`, `incidents`, `notifications` และ `notification_outbox` พร้อม indexes สำหรับการค้นตาม monitor และเวลา
+- PostgreSQL storage adapter พร้อม migration และตัวนำเข้าข้อมูล JSON
+- ประสาน scheduler หลาย process ผ่าน transaction และ database leases
+- รองรับ Worker แยกจาก web server
+
+งานใน draft ถัดไป ได้แก่ ระบบบัญชี การแบ่งทีม/ลูกค้าและสิทธิ์เข้าถึง, รายงาน SLA, latency percentiles และช่องทางแจ้งเตือนที่ตั้งค่าได้รายลูกค้า
 
 ## ตรวจสอบโค้ด
 

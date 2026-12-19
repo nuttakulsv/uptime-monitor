@@ -1,17 +1,15 @@
 import { handle, json } from '@/lib/api';
-import { DAY_MS, store } from '@/lib/store';
+import { store } from '@/lib/store';
 import type { DashboardData } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   return handle(async () => {
-    const state = await store.read();
+    const snapshot = await store.dashboard();
     const data: DashboardData = {
-      monitors: state.monitors,
-      checks: state.checks.filter(check => Date.parse(check.checkedAt) >= Date.now() - DAY_MS),
-      incidents: state.incidents,
-      notifications: state.notifications,
+      ...snapshot,
+      storageBackend: store.backend,
       serverTime: new Date().toISOString(),
       webhookConfigured: Boolean(process.env.MONITOR_WEBHOOK_URL),
     };
