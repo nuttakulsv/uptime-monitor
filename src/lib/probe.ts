@@ -28,13 +28,17 @@ function isPublicAddress(address: string): boolean {
   }
 }
 
-async function resolveAddresses(url: URL) {
+export class DestinationBlockedError extends Error {
+  constructor() { super('Private or reserved IP addresses are blocked.'); this.name = 'DestinationBlockedError'; }
+}
+
+export async function resolveAddresses(url: URL, allowPrivate = process.env.MONITOR_ALLOW_PRIVATE === 'true') {
   const hostname = url.hostname.replace(/^\[|\]$/g, '');
   const family = isIP(hostname);
   const addresses = family ? [{ address: hostname, family }] : await lookup(hostname, { all: true });
   if (!addresses.length) throw new Error('DNS returned no addresses.');
-  if (process.env.MONITOR_ALLOW_PRIVATE !== 'true' && addresses.some(({ address }) => !isPublicAddress(address))) {
-    throw new Error('Private or reserved IP addresses are blocked.');
+  if (!allowPrivate && addresses.some(({ address }) => !isPublicAddress(address))) {
+    throw new DestinationBlockedError();
   }
   return addresses;
 }

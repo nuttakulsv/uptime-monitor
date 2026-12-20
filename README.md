@@ -2,7 +2,7 @@
 
 ระบบติดตามเว็บไซต์และ HTTP API ของลูกค้าหลายรายในหน้าเดียว สร้างด้วย Next.js App Router และ TypeScript
 
-**Draft 3** รองรับบัญชีผู้ใช้และสิทธิ์ตามลูกค้า รายงาน SLA แบบ sampled จากผลตรวจ และ PostgreSQL สำหรับจัดเก็บข้อมูลและประสานการตรวจสอบระหว่างหลาย Node.js process เซิร์ฟเวอร์ตรวจสอบเว็บไซต์ตามรอบเวลาและบันทึกผลไว้แม้ปิดหน้า Dashboard
+**Draft 4** รองรับช่องทางแจ้งเตือนแยกตามลูกค้า บัญชีผู้ใช้และสิทธิ์ตามลูกค้า รายงาน SLA แบบ sampled จากผลตรวจ และ PostgreSQL สำหรับจัดเก็บข้อมูลและประสานการตรวจสอบระหว่างหลาย Node.js process เซิร์ฟเวอร์ตรวจสอบเว็บไซต์ตามรอบเวลาและบันทึกผลไว้แม้ปิดหน้า Dashboard
 
 ## เริ่มใช้งาน
 
@@ -77,7 +77,7 @@ npm run dev
 
 หากต้องเปลี่ยนพอร์ตหรือรหัสผ่านของ local database ก่อนเริ่มครั้งแรก ให้กำหนด environment variables `POSTGRES_PORT` หรือ `POSTGRES_PASSWORD` ใน shell และปรับ `DATABASE_URL` ให้ตรงกัน ฐานข้อมูลที่สร้างแล้วจะเก็บรหัสผ่านเดิมจนกว่าจะเปลี่ยนใน PostgreSQL
 
-Draft 3 ต้องกำหนด `DATABASE_URL` เพื่อใช้บัญชีและ Dashboard ที่มีการควบคุมสิทธิ์ หากไม่ได้กำหนดหรือเชื่อมต่อไม่ได้ API ที่ต้องเข้าสู่ระบบจะใช้งานไม่ได้ ให้เก็บ snapshot JSON เดิมไว้และนำเข้าฐานข้อมูลตามขั้นตอนด้านล่าง
+Draft 4 ต้องกำหนด `DATABASE_URL` เพื่อใช้บัญชีและ Dashboard ที่มีการควบคุมสิทธิ์ หากไม่ได้กำหนดหรือเชื่อมต่อไม่ได้ API ที่ต้องเข้าสู่ระบบจะใช้งานไม่ได้ ให้เก็บ snapshot JSON เดิมไว้และนำเข้าฐานข้อมูลตามขั้นตอนด้านล่าง
 
 ### ตั้งค่าบัญชีแรกและสิทธิ์การเข้าถึง
 
@@ -143,6 +143,8 @@ cp .env.example .env.local
 | `MONITOR_DATA_DIR` | โฟลเดอร์สำหรับไฟล์ `state.json` และนำเข้าข้อมูล ค่าเริ่มต้น `data` |
 | `MONITOR_WEBHOOK_URL` | URL ของระบบรับ webhook ที่ผู้ใช้ตั้งค่าไว้ (ไม่บังคับ) |
 | `PULSEWATCH_ALLOW_LOCAL_SETUP` | ตั้งเป็น `true` ชั่วคราวสำหรับสร้าง Admin คนแรกบน localhost |
+| `MONITOR_CHANNEL_KEY` | Key เข้ารหัส configuration ช่องทางแจ้งเตือน 32 bytes แบบ base64 |
+| `MONITOR_ALLOW_PRIVATE_WEBHOOKS` | ตั้งเป็น `true` เพื่ออนุญาต generic webhook ภายในที่เชื่อถือได้ |
 | `PULSEWATCH_SECURE_COOKIES` | ตั้งเป็น `true` หากใช้ HTTPS ผ่าน reverse proxy |
 | `MONITOR_SCHEDULER_ENABLED` | ตั้งเป็น `false` ใน web process เพื่อใช้ Worker แยก ค่าเริ่มต้นคือเปิด scheduler ใน web process |
 | `MONITOR_ALLOW_PRIVATE` | ตั้งเป็น `true` เพื่ออนุญาตการตรวจ URL ใน private network หรือ localhost |
@@ -160,9 +162,32 @@ cp .env.example .env.local
 }
 ```
 
-Webhook มีคิวแบบ persistent ทั้งใน PostgreSQL และ JSON สำหรับส่งสูงสุด 3 attempts พร้อม retry เมื่อเกิด network error, HTTP 429 หรือ 5xx และ header `Idempotency-Key` ให้ receiver ใช้ deduplicate event ด้วย ID เดิม หาก process หยุดระหว่างส่ง webhook ระบบอาจส่ง event เดิมอีกครั้งเมื่อทำงานต่อ
+Global webhook มีคิวแบบ persistent ใน PostgreSQL สำหรับส่งสูงสุด 3 attempts พร้อม retry เมื่อเกิด network error, HTTP 429 หรือ 5xx และ header `Idempotency-Key` ให้ receiver ใช้ deduplicate event ด้วย ID เดิม หาก process หยุดระหว่างส่ง webhook ระบบอาจส่ง event เดิมอีกครั้งเมื่อทำงานต่อ
 
-ใช้ webhook receiver ของตนเอง หรือ adapter สำหรับช่องทางแจ้งเตือนที่ต้องการ เช่น LINE, Discord, Slack หรือ email API ซึ่งแต่ละบริการมีรูปแบบ payload และการยืนยันตัวตนต่างกัน
+Global webhook เหมาะกับระบบรับ event กลางหรือ adapter สำหรับบริการแจ้งเตือนที่มีอยู่ ช่องทางรายลูกค้าตั้งค่าได้ตามหัวข้อถัดไป
+
+## ช่องทางแจ้งเตือนรายลูกค้า (Draft 4)
+
+Admin สามารถสร้างช่องทางแจ้งเตือนแยกตาม Client เลือกเหตุการณ์ Down/Recovered และเปิดหรือปิดช่องทางได้ Operator และ Viewer ดูช่องทางและประวัติการส่งของ Client ที่ได้รับมอบหมายได้
+
+สร้าง key เข้ารหัสครั้งเดียวแล้วบันทึกค่าที่ได้เป็น `MONITOR_CHANNEL_KEY` ในไฟล์ `.env.local` หรือ secret manager โดยให้ web และ worker ใช้ค่าเดียวกัน
+
+```bash
+openssl rand -base64 32
+```
+
+ระบบเก็บ URL ของ webhook และ access token แบบเข้ารหัส AES-256-GCM ใน PostgreSQL และไม่ส่งค่าเดิมกลับมาใน API ควรสำรอง key แยกจากฐานข้อมูลพร้อมจำกัดสิทธิ์การเข้าถึง หาก key หายหรือเปลี่ยน จะไม่สามารถถอดรหัส configuration เดิมได้ หากไม่มี key คิวแจ้งเตือนรายลูกค้าจะพักรอจนกว่าจะกำหนด key ที่ถูกต้อง
+
+- **Webhook** ส่ง JSON ของ AlertMessage ผ่าน HTTPS POST และ Idempotency-Key ซึ่ง receiver สามารถใช้ deduplicate ได้
+- **Slack** สร้าง Incoming Webhook ของ Slack App และใส่ URL สำหรับ channel ที่ต้องการ [Slack Incoming Webhooks](https://api.slack.com/messaging/webhooks)
+- **Discord** สร้าง Webhook ของ Discord channel และใส่ URL จาก Discord ระบบปิดการ mention อัตโนมัติ [Discord Webhook Resource](https://docs.discord.com/developers/resources/webhook)
+- **LINE Messaging API** ใช้ Channel access token และ recipient ID ของ user, group หรือ room ที่ Bot สามารถส่งข้อความถึงได้ [LINE Push Message](https://developers.line.biz/en/reference/messaging-api/#send-push-message), [LINE API retries](https://developers.line.biz/en/docs/messaging-api/retrying-api-request/)
+
+สำหรับ generic webhook ภายในที่ได้รับอนุญาตเท่านั้น สามารถตั้ง MONITOR_ALLOW_PRIVATE_WEBHOOKS=true ซึ่งจะอนุญาต HTTP และ private/reserved addresses แยกจาก MONITOR_ALLOW_PRIVATE ของระบบตรวจสอบ URL ผู้ให้บริการ Slack, Discord และ LINE ยังคงใช้ HTTPS บน public addresses เท่านั้น การส่งทั้งหมดตรวจ DNS ก่อนเชื่อมต่อ ไม่มี redirect
+
+ปุ่ม Test จะเข้าคิวส่งข้อความทดสอบจริงไปยังปลายทางของช่องทางที่บันทึกไว้ สถานะ Accepted หมายถึง HTTP API ของปลายทางตอบรับคำขอ ซึ่งไม่ยืนยันว่าข้อความไปถึงผู้รับปลายทาง ระบบพยายามส่งซ้ำเมื่อเกิด network error, HTTP 408, 429 หรือ 5xx โดยใช้คิวและ lease ใน PostgreSQL การส่งเป็นแบบ at-least-once จึงอาจซ้ำได้เมื่อ process หยุดกะทันหัน โดย LINE มี retry key และ generic webhook มี Idempotency-Key เดิมสำหรับแต่ละ delivery การปิด แก้ไข หรือลบ channel จะยกเลิกงานที่ยังไม่ส่งสำหรับ configuration เดิม แต่ไม่สามารถเรียกคืนคำขอที่ส่งออกไปแล้วได้
+
+`MONITOR_WEBHOOK_URL` เดิมรองรับการส่งรวมทุกลูกค้า หากกำหนดทั้ง global webhook และช่องทางรายลูกค้า ระบบจะส่งแยกกันตามการตั้งค่า ประวัติการส่งรายลูกค้าเก็บย้อนหลัง 7 วัน
 
 ## สถาปัตยกรรม
 
@@ -173,20 +198,23 @@ flowchart LR
   Worker["Scheduler / Probe"] --> Store
   Worker --> Target["HTTP(S) websites / APIs"]
   Store --> PG["PostgreSQL"]
-  Store --> JSON["data/state.json"]
-  Worker --> Webhook["Notification webhook"]
+  JSON["Legacy JSON snapshot"] --> Import["JSON import"] --> PG
+  Worker --> Webhook["Global webhook / Client channels"]
 ```
 
 - `src/app/` — Dashboard และ HTTP API
 - `src/lib/types.ts` — สัญญาข้อมูลของ monitor, check, incident และ notification
 - `src/lib/store.ts` — เลือก storage backend
-- `src/lib/json-store.ts` — JSON persistence
+- `src/lib/json-store.ts` — JSON storage adapter ของดราฟเดิม
 - `src/lib/postgres-store.ts` — PostgreSQL persistence และ transaction สำหรับการตรวจและส่ง webhook
 - `db/migrations/` — PostgreSQL schema migrations
 - `scripts/import-json.ts` — นำเข้าข้อมูล Draft 1
 - `src/lib/auth.ts` — การเข้าสู่ระบบ, session และการตรวจสิทธิ์
 - `src/lib/admin.ts` — จัดการบัญชีและลูกค้า
 - `src/lib/reports.ts` — รายงาน SLA ตามสิทธิ์
+- `src/lib/notification-store.ts` — จัดการช่องทางและคิวส่งรายลูกค้า
+- `src/lib/notification-security.ts` — การเข้ารหัส credentials และตรวจสอบปลายทาง
+- `src/lib/notification-transport.ts` — รูปแบบข้อความและการส่งต่อแต่ละ provider
 - `src/lib/probe.ts` — HTTP(S) probe
 - `src/instrumentation.ts` — เริ่ม background monitoring ใน Node.js runtime
 - `scripts/worker.ts` — รัน scheduler เป็น process แยก
@@ -205,6 +233,10 @@ flowchart LR
 | GET/POST | `/api/users` | ดูหรือเพิ่มบัญชี (Admin) |
 | PATCH | `/api/users/[id]` | แก้ไขสิทธิ์หรือปิดบัญชี (Admin) |
 | GET | `/api/reports?from=<ISO>&to=<ISO>&clientId=<id>` | รายงาน SLA ตามสิทธิ์และช่วงเวลา |
+| GET/POST | `/api/channels` | ดูช่องทางตามสิทธิ์หรือเพิ่มช่องทาง (Admin) |
+| PATCH/DELETE | `/api/channels/[id]` | แก้ไขหรือลบช่องทาง (Admin) |
+| POST | `/api/channels/[id]/test` | เข้าคิวส่งข้อความทดสอบ (Admin) |
+| GET | `/api/channel-deliveries` | ดูประวัติการส่งตามสิทธิ์ |
 | GET | `/api/dashboard` | สรุป monitor, ผลตรวจ 24 ชั่วโมง, incidents และ notifications |
 | GET | `/api/monitors` | ดูรายการ monitor |
 | POST | `/api/monitors` | เพิ่ม monitor |
@@ -218,7 +250,7 @@ flowchart LR
 
 ระบบออกแบบสำหรับ Next.js แบบ long-running Node.js process โดย scheduler ทำงานเบื้องหลังและประสานงานผ่าน storage ในโหมด PostgreSQL สามารถเปิดหลาย instance ที่เชื่อมต่อฐานข้อมูลเดียวกันได้ โดยใช้ transaction, lease ที่มีวันหมดอายุ และ revision เพื่อป้องกันการบันทึกผลซ้ำ การบันทึกผลตรวจจากการตั้งค่าเก่า และการเปิด incident ซ้ำ หาก process หยุดกะทันหัน instance อื่นจะรับงานต่อได้เมื่อ lease หมดอายุ การตรวจและการส่ง webhook จะหยุดลงเมื่อไม่มี process ทำงานอยู่
 
-Draft 3 ใช้ PostgreSQL สำหรับ Dashboard, API และ Worker ให้เก็บฐานข้อมูลบน persistent storage และสำรองข้อมูลตามรอบที่เหมาะสม ไฟล์ JSON ของ Draft 1 สามารถนำเข้าผ่านคำสั่ง db:import
+Draft 4 ใช้ PostgreSQL สำหรับ Dashboard, API และ Worker ให้เก็บฐานข้อมูลบน persistent storage และสำรองข้อมูลตามรอบที่เหมาะสม ไฟล์ JSON ของ Draft 1 สามารถนำเข้าผ่านคำสั่ง db:import
 
 Dashboard และ API รับการเชื่อมต่อบน loopback โดยค่าเริ่มต้น และต้องมีบัญชีกับสิทธิ์ที่เหมาะสม หากเปิดให้ทีมใช้งานผ่านเครือข่าย ให้กำหนด HTTPS และเปิด Secure cookie
 
@@ -241,7 +273,11 @@ Uptime เป็นจำนวน check ที่สำเร็จหารด
 
 - บัญชีผู้ใช้และการควบคุมสิทธิ์ตาม Client (Admin, Operator, Viewer)
 - รายงาน sampled uptime, SLA target, latency เฉลี่ยและ p95
-- งานใน draft ถัดไป ได้แก่ ช่องทางแจ้งเตือนที่ตั้งค่าได้รายลูกค้า
+
+## Draft 4 — Notification Channels
+
+- Webhook, Slack, Discord และ LINE Messaging API แยกตามลูกค้า
+- เข้ารหัส credential, persistent delivery queue, retries และ delivery history
 
 ## ตรวจสอบโค้ด
 

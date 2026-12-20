@@ -18,7 +18,7 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   return response.status === 204 ? undefined as T : response.json();
 }
 
-function ErrorBanner({ message }: { message: string }) {
+export function ErrorBanner({ message }: { message: string }) {
   return message ? <div className="error-banner" role="alert"><CircleAlert size={17} />{message}</div> : null;
 }
 
@@ -39,10 +39,10 @@ export function AuthScreen({ state, error, retry, authenticate }: { state: AuthS
       !state.databaseConfigured ? <><h1>Database setup required</h1><p>Configure the PostgreSQL connection using DATABASE_URL and restart Pulsewatch to continue.</p><button className="secondary" onClick={retry}>Check connection</button></> :
       setup && !state.setupAllowed ? <><h1>First administrator required</h1><p>Set PULSEWATCH_ALLOW_LOCAL_SETUP=true, restart Pulsewatch, and visit localhost to create the first administrator account. Then disable local setup.</p><button className="secondary" onClick={retry}>Check setup</button></> :
       <><h1>{setup ? "Create your administrator" : "Welcome back"}</h1><p>{setup ? "Set up the first account to manage your monitoring workspace." : "Sign in to view your monitoring workspace."}</p><form onSubmit={submit} className="auth-form"><label>Email<input type="email" autoComplete="username" required value={email} onChange={e => setEmail(e.target.value)} /></label><label>Password<input type="password" autoComplete={setup ? "new-password" : "current-password"} required minLength={setup ? 12 : undefined} value={password} onChange={e => setPassword(e.target.value)} /></label>{setup && <small>Use at least 12 characters.</small>}<ErrorBanner message={localError || error} /><button className="primary" disabled={busy}>{busy ? "Please wait…" : setup ? "Create administrator" : "Sign in"}</button></form></>}
-  </div><p className="auth-footer">Pulsewatch · v0.3</p></div>;
+  </div><p className="auth-footer">Pulsewatch · v0.4</p></div>;
 }
 
-function Modal({ title, close, busy, children }: { title: string; close: () => void; busy: boolean; children: React.ReactNode }) {
+export function Modal({ title, close, busy, children }: { title: string; close: () => void; busy: boolean; children: React.ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { ref.current?.showModal(); }, []);
   return <dialog ref={ref} className="modal" aria-label={title} onCancel={e => { e.preventDefault(); if (!busy) close(); }}><div className="modal-head"><h2>{title}</h2><button className="icon-button" disabled={busy} aria-label="Close" onClick={close}><X size={20} /></button></div>{children}</dialog>;
@@ -66,7 +66,7 @@ export function ClientsView({ clients, onChange }: { clients: ClientRecord[]; on
     <div className="table-wrap"><table><thead><tr><th>Client</th><th>SLA target</th><th>Actions</th></tr></thead><tbody>{clients.map(c => <tr key={c.id}><td><div className="website-cell"><span className="site-icon"><Building2 size={19} /></span><strong>{c.name}</strong></div></td><td>{c.slaTarget}%</td><td><div className="row-actions"><button className="icon-button" onClick={() => setForm(c)} aria-label={"Edit " + c.name}><Pencil size={16} /></button><button className="icon-button danger-hover" onClick={() => setTarget(c)} aria-label={"Delete " + c.name}><Trash2 size={16} /></button></div></td></tr>)}</tbody></table></div>
     {!clients.length && <div className="empty"><Building2 size={28}/><h3>No clients yet</h3><p>Add a client before assigning monitors and team access.</p></div>}
     {form && <Modal title={form.id ? "Edit client" : "Add client"} busy={busy} close={close}><form onSubmit={submit}><div className="modal-content"><label>Client name<input required autoFocus value={form.name} onChange={e => setForm({...form, name:e.target.value})}/></label><label>SLA target (%)<input type="number" required min={0} max={100} step="any" value={form.slaTarget} onChange={e => setForm({...form, slaTarget:Number(e.target.value)})}/></label><ErrorBanner message={error}/></div><div className="modal-footer"><button type="button" className="secondary" disabled={busy} onClick={close}>Cancel</button><button className="primary" disabled={busy}>{busy ? "Saving…" : "Save client"}</button></div></form></Modal>}
-    {target && <Modal title="Delete client?" busy={busy} close={close}><div className="modal-content"><p>Delete <strong>{target.name}</strong>? Only clients without monitors, related history, or team assignments can be deleted.</p><ErrorBanner message={error}/></div><div className="modal-footer"><button className="secondary" onClick={close} disabled={busy}>Cancel</button><button className="danger" disabled={busy} onClick={() => void mutate(() => api("/api/clients/" + target.id, {method:"DELETE"}))}>Delete client</button></div></Modal>}
+    {target && <Modal title="Delete client?" busy={busy} close={close}><div className="modal-content"><p>Delete <strong>{target.name}</strong>? Only clients without monitors, incidents, related history, team assignments, alert channels, or delivery history can be deleted.</p><ErrorBanner message={error}/></div><div className="modal-footer"><button className="secondary" onClick={close} disabled={busy}>Cancel</button><button className="danger" disabled={busy} onClick={() => void mutate(() => api("/api/clients/" + target.id, {method:"DELETE"}))}>Delete client</button></div></Modal>}
   </section>;
 }
 

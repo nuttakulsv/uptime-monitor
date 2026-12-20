@@ -218,3 +218,23 @@ tbody tr:hover { background: #fbfcfd; }
 .report-summary strong {font-size:25px;font-weight:700;letter-spacing:-.6px;}
 .report-note {margin-top:14px;color:var(--muted);font-size:12px;}
 @media(max-width:690px){.report-filters {padding:0 16px 16px;}.report-summary {padding:14px 16px;gap:10px;}.report-summary strong {font-size:21px;}.report-summary small {font-size:10px;}.auth-card {padding:25px;}}
+.channels-stack {display:flex;flex-direction:column;gap:20px;min-width:0;}
+.channels-stack .info-banner {margin:0;align-items:flex-start;}
+.channels-stack .info-banner p {font-size:12px;margin-top:2px;}
+.channels-stack .error-banner {margin:0 20px 12px;}
+.channels-stack .modal .error-banner {margin:12px 0 0;}
+.success-banner {display:flex;gap:9px;align-items:center;padding:12px 14px;background:#e5f5ee;color:#188566;border:1px solid #cee9df;border-radius:8px;}
+.channel-filter {display:flex;min-width:0;}
+.channel-filter select {min-height:38px;max-width:240px;min-width:0;background:white;border:1px solid #dce4eb;border-radius:8px;color:#536579;font-size:12px;padding:8px 10px;}
+.channel-action {min-height:30px;font-size:11px;padding:5px 9px;}
+.subscriptions {display:flex;gap:4px;align-items:center;}
+.channel-subtext {display:block;font-size:11px;color:var(--muted);margin-top:2px;}
+.delivery-detail {white-space:normal;min-width:175px;max-width:240px;color:var(--muted);font-size:12px;overflow-wrap:anywhere;}
+.channel-inline-note {padding:0 22px 14px;color:var(--muted);font-size:12px;display:block;}
+.modal-content .channel-inline-note {padding:0 0 12px;}
+.credential-fields {background:#f6f9fa;padding:14px;border-radius:8px;border:1px solid var(--border);margin-bottom:14px;}
+.credential-fields label {margin-bottom:10px;}
+.credential-fields p {color:var(--muted);font-size:11px;}
+.channel-subscriptions {margin-top:14px;}
+.sr-only {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}
+@media(max-width:690px){.channels-stack {gap:16px;}.channels-stack .toolbar {flex-wrap:wrap;}.channel-filter {flex:1;}.channel-filter select {max-width:none;width:100%;}.channel-inline-note {padding-inline:16px;}}

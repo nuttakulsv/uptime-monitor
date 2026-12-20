@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg';
 import { getPool, migrate, transaction } from './postgres';
 import { StoreError, type MonitorStore, type CheckClaim, type DeliveryClaim, type DeliveryResult, type DashboardSnapshot, type VersionedMonitor, type ClientScope } from './store-contract';
 import { applyMonitorUpdate, applyCheck } from './transitions';
+import { enqueueAlertDeliveries, pruneAlertDeliveries } from './notification-store';
 import type { Check, Incident, Monitor, MonitorInput, NotificationEvent } from './types';
 
 type DatabaseDates<T> = { [K in keyof T]: K extends `${string}At` ? Date | (null extends T[K] ? null : never) : T[K] };
@@ -196,6 +197,7 @@ export class PostgresStore implements MonitorStore {
         const event = result.notification;
         await client.query(`INSERT INTO notifications (id, monitor_id, monitor_name, type, created_at, message, client_id)
           VALUES ($1,$2,$3,$4,$5,$6,$7)`, [event.id, event.monitorId, event.monitorName, event.type, event.createdAt, event.message, monitor.clientId]);
+        if (monitor.clientId) await enqueueAlertDeliveries(client, event, monitor.clientId);
         if (webhookConfigured) await client.query('INSERT INTO notification_outbox (notification_id) VALUES ($1)', [event.id]);
       }
       await limitChecks(client, monitor.id);
@@ -233,6 +235,7 @@ export class PostgresStore implements MonitorStore {
 
   async prune(): Promise<void> {
     await transaction(this.pool, async client => {
+      await pruneAlertDeliveries(client);
       await client.query("DELETE FROM checks WHERE checked_at < now() - interval '7 days'");
       await client.query("DELETE FROM incidents WHERE resolved_at < now() - interval '7 days'");
       await client.query("DELETE FROM notifications WHERE created_at < now() - interval '7 days'");

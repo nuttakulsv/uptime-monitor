@@ -4,6 +4,9 @@ import { store } from './store';
 import { ApiError } from './monitors';
 import { isStoreError, type ClientScope } from './store-contract';
 import type { Check, NotificationEvent } from './types';
+import { notificationKeyConfigured } from './notification-security';
+import { claimAlertDelivery, isAlertClaimCurrent, finishAlertDelivery } from './notification-store';
+import { sendAlert } from './notification-transport';
 
 const MAX_CONCURRENT = 5;
 interface SchedulerState {
@@ -11,6 +14,7 @@ interface SchedulerState {
   timer?: ReturnType<typeof setInterval>;
   ticking?: Promise<void>;
   delivering?: Promise<void>;
+  deliveringAlerts?: Promise<void>;
   stopping?: boolean;
   lastPruneAt?: number;
 }
@@ -58,13 +62,32 @@ async function drainWebhooks() {
   }
 }
 
+function deliverAlerts() {
+  if (scheduler.deliveringAlerts || scheduler.stopping || store.backend !== 'postgres' || !notificationKeyConfigured()) return;
+  scheduler.deliveringAlerts = drainAlerts().finally(() => { scheduler.deliveringAlerts = undefined; });
+}
+
+async function drainAlerts() {
+  try {
+    while (!scheduler.stopping && notificationKeyConfigured()) {
+      const claim = await claimAlertDelivery();
+      if (!claim) break;
+      if (!await isAlertClaimCurrent(claim)) continue;
+      const outcome = await sendAlert(claim);
+      await finishAlertDelivery(claim, outcome);
+    }
+  } catch {
+    console.error('Client alert queue failed.');
+  }
+}
+
 async function execute(id: string, manual: boolean, scope: ClientScope): Promise<Check> {
   const claim = await store.claimCheck(id, manual, scope);
   if (!claim) throw new ApiError('Monitor is busy or no longer due. Try again shortly.', 409);
   const result = await probe(claim.monitor);
   const check: Check = { ...result, id: randomUUID(), monitorId: id, checkedAt: new Date().toISOString() };
   await store.finishCheck(claim, check, Boolean(process.env.MONITOR_WEBHOOK_URL));
-  if (scheduler.timer) deliverWebhooks();
+  if (scheduler.timer) { deliverWebhooks(); deliverAlerts(); }
   return check;
 }
 
@@ -87,6 +110,7 @@ function tick() {
 
 async function scheduleChecks() {
   deliverWebhooks();
+  deliverAlerts();
   try {
     if (Date.now() - (scheduler.lastPruneAt ?? 0) >= 300_000) {
       await store.prune();
@@ -121,5 +145,5 @@ export async function stopScheduler() {
   scheduler.timer = undefined;
   await scheduler.ticking;
   await Promise.allSettled(scheduler.running.values());
-  await scheduler.delivering;
+  await Promise.all([scheduler.delivering, scheduler.deliveringAlerts]);
 }
