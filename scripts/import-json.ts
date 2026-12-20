@@ -146,7 +146,7 @@ async function importSnapshot(client: PoolClient, source: ReturnType<typeof pars
   await client.query('BEGIN');
   try {
     await client.query('SELECT pg_advisory_xact_lock(81493, 55202)');
-    await client.query('LOCK TABLE json_imports, monitors, checks, incidents, notifications, notification_outbox IN SHARE ROW EXCLUSIVE MODE');
+    await client.query('LOCK TABLE clients, json_imports, monitors, checks, incidents, notifications, notification_outbox IN SHARE ROW EXCLUSIVE MODE');
     const previous = await client.query('SELECT digest FROM json_imports');
     if (previous.rows.some(row => row.digest === digest)) {
       await client.query('COMMIT');
@@ -162,23 +162,53 @@ async function importSnapshot(client: PoolClient, source: ReturnType<typeof pars
     if (previous.rowCount || populated) {
       throw new Error('Import requires an empty PostgreSQL database with no prior JSON import. A different snapshot cannot be merged.');
     }
+    // Map legacy labels to client IDs before importing monitor and event snapshots.
+    const labels = [...new Set(source.monitors.map(monitor => monitor.client).filter(label => label.trim()))];
+    const { rows: existingClients } = await client.query<{ id: string; name: string }>('SELECT id, name FROM clients');
+    const clientsByLabel = new Map(existingClients.map(client => [client.name, client.id]));
+    const defaultId = 'unassigned';
+    const defaultClient = existingClients.find(client => client.id === defaultId);
+    const hasBlankLabels = source.monitors.some(monitor => !monitor.client.trim());
+    if (!defaultClient || (hasBlankLabels && labels.includes(defaultClient.name))) {
+      // Blank and explicitly named legacy clients must remain distinct.
+      let name = 'Unassigned';
+      let suffix = 1;
+      while (clientsByLabel.has(name) || labels.includes(name)) name = `Unassigned (${++suffix})`;
+      if (defaultClient) {
+        await client.query('UPDATE clients SET name=$1 WHERE id=$2', [name, defaultId]);
+        clientsByLabel.delete(defaultClient.name);
+      } else {
+        await client.query('INSERT INTO clients (id,name) VALUES ($1,$2)', [defaultId, name]);
+      }
+      clientsByLabel.set(name, defaultId);
+    }
+    for (const label of labels) {
+      if (clientsByLabel.has(label)) continue;
+      const id = randomUUID();
+      await client.query('INSERT INTO clients (id,name) VALUES ($1,$2)', [id,label]);
+      clientsByLabel.set(label,id);
+    }
+    const monitorClients = new Map(source.monitors.map(monitor => [
+      monitor.id, monitor.client.trim() ? clientsByLabel.get(monitor.client)! : defaultId,
+    ]));
     await insertRows(client, 'monitors', [
       'id', 'name', 'url', 'client', 'interval_sec', 'timeout_ms', 'failure_threshold',
       'paused', 'created_at', 'status', 'consecutive_failures', 'last_checked_at',
-      'next_check_at', 'last_latency_ms', 'last_status_code', 'last_error', 'ssl_expires_at', 'revision',
+      'next_check_at', 'last_latency_ms', 'last_status_code', 'last_error', 'ssl_expires_at', 'revision', 'client_id',
     ], source.monitors.map(monitor => ({
       ...snakeCase(monitor),
+      client_id: monitorClients.get(monitor.id),
       revision: Object.hasOwn(source.revisions, monitor.id) ? source.revisions[monitor.id] : randomUUID(),
     })));
     await insertRows(client, 'checks', [
       'id', 'monitor_id', 'checked_at', 'ok', 'status_code', 'latency_ms', 'error', 'ssl_expires_at',
     ], source.checks.map(snakeCase));
     await insertRows(client, 'incidents', [
-      'id', 'monitor_id', 'monitor_name', 'started_at', 'resolved_at', 'reason',
-    ], source.incidents.map(snakeCase));
+      'id', 'monitor_id', 'monitor_name', 'started_at', 'resolved_at', 'reason', 'client_id',
+    ], source.incidents.map(incident => ({ ...snakeCase(incident), client_id: monitorClients.get(incident.monitorId) ?? null })));
     await insertRows(client, 'notifications', [
-      'id', 'monitor_id', 'monitor_name', 'type', 'created_at', 'message',
-    ], source.notifications.map(snakeCase));
+      'id', 'monitor_id', 'monitor_name', 'type', 'created_at', 'message', 'client_id',
+    ], source.notifications.map(event => ({ ...snakeCase(event), client_id: monitorClients.get(event.monitorId) ?? null })));
     await insertRows(client, 'notification_outbox', ['notification_id', 'attempts', 'next_attempt_at'],
       source.webhookOutbox.map(delivery => ({
         notification_id: delivery.event.id,

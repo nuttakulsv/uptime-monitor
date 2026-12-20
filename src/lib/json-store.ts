@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Check, Incident, Monitor, MonitorInput, NotificationEvent } from './types';
 import { DAY_MS, StoreError } from './store-contract';
-import type { CheckClaim, DeliveryClaim, DeliveryResult, MonitorStore, WebhookDelivery } from './store-contract';
+import type { ClientScope, CheckClaim, DeliveryClaim, DeliveryResult, MonitorStore, WebhookDelivery } from './store-contract';
 import { applyCheck, applyMonitorUpdate } from './transitions';
 
 type Lease = { token: string; expiresAt: number };
@@ -15,6 +15,10 @@ interface State {
   notifications: NotificationEvent[];
   revisions: Record<string, string>;
   webhookOutbox: WebhookDelivery[];
+}
+
+function allowed(scope: ClientScope, clientId?: string | null) {
+  return scope === null || (typeof clientId === 'string' && scope.includes(clientId));
 }
 
 const file = path.resolve(process.env.MONITOR_DATA_DIR || 'data', 'state.json');
@@ -88,30 +92,32 @@ export class JsonStore implements MonitorStore {
     await this.read();
   }
 
-  async listMonitors() {
-    return (await this.read()).monitors;
+  async listMonitors(scope: ClientScope = null) {
+    return (await this.read()).monitors.filter(monitor => allowed(scope, monitor.clientId));
   }
 
-  async getMonitor(id: string) {
+  async getMonitor(id: string, scope: ClientScope = null) {
     const state = await this.read();
-    const monitor = state.monitors.find(item => item.id === id);
+    const monitor = state.monitors.find(item => item.id === id && allowed(scope, item.clientId));
     return monitor ? { monitor, revision: state.revisions[id] } : null;
   }
 
-  createMonitor(monitor: Monitor, revision: string) {
+  createMonitor(monitor: Monitor, revision: string, scope: ClientScope = null) {
     return this.update(state => {
+      if (!allowed(scope, monitor.clientId)) throw new StoreError('Client not found.', 404);
       state.monitors.push(monitor);
       state.revisions[monitor.id] = revision;
       return monitor;
     });
   }
 
-  updateMonitor(id: string, expectedRevision: string, input: MonitorInput, newRevision: string, now: string) {
+  updateMonitor(id: string, expectedRevision: string, input: MonitorInput, newRevision: string, now: string, scope: ClientScope = null) {
     return this.update(state => {
-      const index = state.monitors.findIndex(item => item.id === id);
+      const index = state.monitors.findIndex(item => item.id === id && allowed(scope, item.clientId));
       if (index < 0) throw new StoreError('Monitor not found.', 404);
       if (state.revisions[id] !== expectedRevision) throw new StoreError('Monitor changed. Refresh and try again.', 409);
-      const { monitor, targetChanged } = applyMonitorUpdate(state.monitors[index], input, now);
+      if (input.clientId !== undefined && input.clientId !== state.monitors[index].clientId) throw new StoreError('Monitor client ownership cannot change.', 400);
+      const { monitor, targetChanged } = applyMonitorUpdate(state.monitors[index], { ...input, clientId: state.monitors[index].clientId }, now);
       state.monitors[index] = monitor;
       state.revisions[id] = newRevision;
       if (targetChanged) {
@@ -123,9 +129,9 @@ export class JsonStore implements MonitorStore {
     });
   }
 
-  deleteMonitor(id: string, now: string) {
+  deleteMonitor(id: string, now: string, scope: ClientScope = null) {
     return this.update(state => {
-      if (!state.monitors.some(item => item.id === id)) throw new StoreError('Monitor not found.', 404);
+      if (!state.monitors.some(item => item.id === id && allowed(scope, item.clientId))) throw new StoreError('Monitor not found.', 404);
       state.monitors = state.monitors.filter(item => item.id !== id);
       state.checks = state.checks.filter(item => item.monitorId !== id);
       this.resolveIncidents(state, id, now);
@@ -140,14 +146,21 @@ export class JsonStore implements MonitorStore {
     }
   }
 
-  async dashboard() {
+  async dashboard(scope: ClientScope = null) {
     const { monitors, checks, incidents, notifications } = await this.read();
-    return { monitors, checks: checks.filter(check => Date.parse(check.checkedAt) >= Date.now() - DAY_MS), incidents, notifications };
+    const visible = monitors.filter(monitor => allowed(scope, monitor.clientId));
+    const ids = new Set(visible.map(monitor => monitor.id));
+    return {
+      monitors: visible,
+      checks: checks.filter(check => ids.has(check.monitorId) && Date.parse(check.checkedAt) >= Date.now() - DAY_MS),
+      incidents: incidents.filter(incident => allowed(scope, incident.clientId)),
+      notifications: notifications.filter(event => allowed(scope, event.clientId)),
+    };
   }
 
-  async history(id: string, hours: number) {
+  async history(id: string, hours: number, scope: ClientScope = null) {
     const state = await this.read();
-    if (!state.monitors.some(item => item.id === id)) throw new StoreError('Monitor not found.', 404);
+    if (!state.monitors.some(item => item.id === id && allowed(scope, item.clientId))) throw new StoreError('Monitor not found.', 404);
     return state.checks.filter(item => item.monitorId === id && Date.parse(item.checkedAt) >= Date.now() - hours * 3_600_000);
   }
 
@@ -163,9 +176,9 @@ export class JsonStore implements MonitorStore {
       .slice(0, limit).map(item => item.id);
   }
 
-  claimCheck(id: string, manual: boolean) {
+  claimCheck(id: string, manual: boolean, scope: ClientScope = null) {
     return this.update(state => {
-      const monitor = state.monitors.find(item => item.id === id);
+      const monitor = state.monitors.find(item => item.id === id && allowed(scope, item.clientId));
       if (!monitor) throw new StoreError('Monitor not found.', 404);
       if (this.isLeased(this.checkLeases, id) || (!manual && (monitor.paused || (monitor.nextCheckAt && Date.parse(monitor.nextCheckAt) > Date.now())))) return null;
       const token = randomUUID();
@@ -184,11 +197,12 @@ export class JsonStore implements MonitorStore {
       const transition = applyCheck(state.monitors[index], check, state.checks);
       state.monitors[index] = transition.monitor;
       state.checks.push(check);
-      if (transition.incident) state.incidents.push(transition.incident);
+      if (transition.incident) state.incidents.push({ ...transition.incident, clientId: transition.monitor.clientId });
       if (transition.resolveIncident) this.resolveIncidents(state, id, check.checkedAt);
       if (transition.notification) {
-        state.notifications.push(transition.notification);
-        if (webhookConfigured) state.webhookOutbox.push({ event: transition.notification, attempts: 0, nextAttemptAt: check.checkedAt });
+        const event = { ...transition.notification, clientId: transition.monitor.clientId };
+        state.notifications.push(event);
+        if (webhookConfigured) state.webhookOutbox.push({ event, attempts: 0, nextAttemptAt: check.checkedAt });
       }
       this.checkLeases.delete(id);
       return check;

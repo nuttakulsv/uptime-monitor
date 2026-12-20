@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { getPool, migrate, transaction } from './postgres';
-import { StoreError, type MonitorStore, type CheckClaim, type DeliveryClaim, type DeliveryResult, type DashboardSnapshot, type VersionedMonitor } from './store-contract';
+import { StoreError, type MonitorStore, type CheckClaim, type DeliveryClaim, type DeliveryResult, type DashboardSnapshot, type VersionedMonitor, type ClientScope } from './store-contract';
 import { applyMonitorUpdate, applyCheck } from './transitions';
 import type { Check, Incident, Monitor, MonitorInput, NotificationEvent } from './types';
 
@@ -11,16 +11,16 @@ type CheckRow = DatabaseDates<Check>;
 type IncidentRow = DatabaseDates<Incident>;
 type NotificationRow = DatabaseDates<NotificationEvent>;
 
-const monitorColumns = `id, name, url, client, interval_sec AS "intervalSec", timeout_ms AS "timeoutMs",
+const monitorColumns = `id, name, url, (SELECT name FROM clients WHERE id=monitors.client_id) AS client, client_id AS "clientId", interval_sec AS "intervalSec", timeout_ms AS "timeoutMs",
   failure_threshold AS "failureThreshold", paused, created_at AS "createdAt", status,
   consecutive_failures AS "consecutiveFailures", last_checked_at AS "lastCheckedAt", next_check_at AS "nextCheckAt",
   last_latency_ms AS "lastLatencyMs", last_status_code AS "lastStatusCode", last_error AS "lastError",
   ssl_expires_at AS "sslExpiresAt", revision, check_lease_token AS token`;
 const checkColumns = `id, monitor_id AS "monitorId", checked_at AS "checkedAt", ok,
   status_code AS "statusCode", latency_ms AS "latencyMs", error, ssl_expires_at AS "sslExpiresAt"`;
-const incidentColumns = `id, monitor_id AS "monitorId", monitor_name AS "monitorName", started_at AS "startedAt",
+const incidentColumns = `id, monitor_id AS "monitorId", monitor_name AS "monitorName", client_id AS "clientId", started_at AS "startedAt",
   resolved_at AS "resolvedAt", reason`;
-const notificationColumns = `id, monitor_id AS "monitorId", monitor_name AS "monitorName", type,
+const notificationColumns = `id, monitor_id AS "monitorId", monitor_name AS "monitorName", client_id AS "clientId", type,
   created_at AS "createdAt", message`;
 
 function monitorFromRow({ revision: _revision, token: _token, ...row }: MonitorRow): Monitor {
@@ -79,30 +79,38 @@ export class PostgresStore implements MonitorStore {
     return this.initialization;
   }
 
-  async listMonitors(): Promise<Monitor[]> {
-    const { rows } = await this.pool.query<MonitorRow>(`SELECT ${monitorColumns} FROM monitors ORDER BY created_at, id`);
+  async listMonitors(scope: ClientScope = null): Promise<Monitor[]> {
+    const { rows } = await this.pool.query<MonitorRow>(`SELECT ${monitorColumns} FROM monitors WHERE ($1::text[] IS NULL OR client_id=ANY($1)) ORDER BY created_at, id`, [scope]);
     return rows.map(monitorFromRow);
   }
 
-  async getMonitor(id: string): Promise<VersionedMonitor | null> {
-    const { rows: [row] } = await this.pool.query<MonitorRow>(`SELECT ${monitorColumns} FROM monitors WHERE id=$1`, [id]);
+  async getMonitor(id: string, scope: ClientScope = null): Promise<VersionedMonitor | null> {
+    const { rows: [row] } = await this.pool.query<MonitorRow>(`SELECT ${monitorColumns} FROM monitors WHERE id=$1 AND ($2::text[] IS NULL OR client_id=ANY($2))`, [id, scope]);
     return row ? { monitor: monitorFromRow(row), revision: row.revision } : null;
   }
 
-  async createMonitor(monitor: Monitor, revision: string): Promise<Monitor> {
-    await this.pool.query(`INSERT INTO monitors (id, name, url, client, interval_sec, timeout_ms,
-      failure_threshold, paused, created_at, status, consecutive_failures, last_checked_at, next_check_at,
-      last_latency_ms, last_status_code, last_error, ssl_expires_at, revision)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`, monitorValues(monitor, revision));
-    return monitor;
+  async createMonitor(monitor: Monitor, revision: string, scope: ClientScope = null): Promise<Monitor> {
+    if (!monitor.clientId) throw new StoreError('Client is required.', 400);
+    return transaction(this.pool, async client => {
+      const { rows: [owner] } = await client.query<{ name: string }>(`SELECT name FROM clients WHERE id=$1
+        AND ($2::text[] IS NULL OR id=ANY($2)) FOR KEY SHARE`, [monitor.clientId, scope]);
+      if (!owner) throw new StoreError('Client not found.', 404);
+      const ownedMonitor = { ...monitor, client: owner.name };
+      await client.query(`INSERT INTO monitors (id, name, url, client, interval_sec, timeout_ms,
+        failure_threshold, paused, created_at, status, consecutive_failures, last_checked_at, next_check_at,
+        last_latency_ms, last_status_code, last_error, ssl_expires_at, revision, client_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`, [...monitorValues(ownedMonitor, revision), monitor.clientId]);
+      return ownedMonitor;
+    });
   }
 
-  async updateMonitor(id: string, expectedRevision: string, input: MonitorInput, newRevision: string, now: string): Promise<Monitor> {
+  async updateMonitor(id: string, expectedRevision: string, input: MonitorInput, newRevision: string, now: string, scope: ClientScope = null): Promise<Monitor> {
     return transaction(this.pool, async client => {
-      const { rows: [row] } = await client.query<MonitorRow>(`SELECT ${monitorColumns} FROM monitors WHERE id=$1 FOR UPDATE`, [id]);
+      const { rows: [row] } = await client.query<MonitorRow>(`SELECT ${monitorColumns} FROM monitors WHERE id=$1 AND ($2::text[] IS NULL OR client_id=ANY($2)) FOR UPDATE`, [id, scope]);
       if (!row) throw new StoreError('Monitor not found.', 404);
       if (row.revision !== expectedRevision) throw new StoreError('Monitor changed. Refresh and try again.', 409);
-      const { monitor, targetChanged } = applyMonitorUpdate(monitorFromRow(row), input, now);
+      if (input.clientId !== undefined && input.clientId !== row.clientId) throw new StoreError('Monitor client ownership cannot change.', 400);
+      const { monitor, targetChanged } = applyMonitorUpdate(monitorFromRow(row), { ...input, clientId: row.clientId, client: row.client }, now);
       await writeMonitor(client, monitor, newRevision);
       if (targetChanged) {
         await client.query('DELETE FROM checks WHERE monitor_id=$1', [id]);
@@ -112,20 +120,20 @@ export class PostgresStore implements MonitorStore {
     });
   }
 
-  async deleteMonitor(id: string, now: string): Promise<void> {
+  async deleteMonitor(id: string, now: string, scope: ClientScope = null): Promise<void> {
     await transaction(this.pool, async client => {
-      const result = await client.query('DELETE FROM monitors WHERE id=$1', [id]);
+      const result = await client.query('DELETE FROM monitors WHERE id=$1 AND ($2::text[] IS NULL OR client_id=ANY($2))', [id, scope]);
       if (!result.rowCount) throw new StoreError('Monitor not found.', 404);
       await resolveIncident(client, id, now);
     });
   }
 
-  async dashboard(): Promise<DashboardSnapshot> {
+  async dashboard(scope: ClientScope = null): Promise<DashboardSnapshot> {
     return transaction(this.pool, async client => {
-      const monitors = await client.query<MonitorRow>(`SELECT ${monitorColumns} FROM monitors ORDER BY created_at, id`);
-      const checks = await client.query<CheckRow>(`SELECT ${checkColumns} FROM checks WHERE checked_at >= now() - interval '24 hours' ORDER BY checked_at, id`);
-      const incidents = await client.query<IncidentRow>(`SELECT ${incidentColumns} FROM incidents WHERE resolved_at IS NULL OR resolved_at >= now() - interval '7 days' ORDER BY started_at, id`);
-      const notifications = await client.query<NotificationRow>(`SELECT ${notificationColumns} FROM notifications WHERE created_at >= now() - interval '7 days' ORDER BY created_at, id`);
+      const monitors = await client.query<MonitorRow>(`SELECT ${monitorColumns} FROM monitors WHERE ($1::text[] IS NULL OR client_id=ANY($1)) ORDER BY created_at, id`, [scope]);
+      const checks = await client.query<CheckRow>(`SELECT ${checkColumns} FROM checks WHERE checked_at >= now() - interval '24 hours' AND ($1::text[] IS NULL OR monitor_id IN (SELECT id FROM monitors WHERE client_id=ANY($1))) ORDER BY checked_at, id`, [scope]);
+      const incidents = await client.query<IncidentRow>(`SELECT ${incidentColumns} FROM incidents WHERE (resolved_at IS NULL OR resolved_at >= now() - interval '7 days') AND ($1::text[] IS NULL OR client_id=ANY($1)) ORDER BY started_at, id`, [scope]);
+      const notifications = await client.query<NotificationRow>(`SELECT ${notificationColumns} FROM notifications WHERE created_at >= now() - interval '7 days' AND ($1::text[] IS NULL OR client_id=ANY($1)) ORDER BY created_at, id`, [scope]);
       return {
         monitors: monitors.rows.map(monitorFromRow), checks: checks.rows.map(checkFromRow),
         incidents: incidents.rows.map(incidentFromRow), notifications: notifications.rows.map(notificationFromRow),
@@ -133,9 +141,9 @@ export class PostgresStore implements MonitorStore {
     }, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   }
 
-  async history(id: string, hours: number): Promise<Check[]> {
+  async history(id: string, hours: number, scope: ClientScope = null): Promise<Check[]> {
     return transaction(this.pool, async client => {
-      const monitor = await client.query('SELECT id FROM monitors WHERE id=$1', [id]);
+      const monitor = await client.query('SELECT id FROM monitors WHERE id=$1 AND ($2::text[] IS NULL OR client_id=ANY($2))', [id, scope]);
       if (!monitor.rowCount) throw new StoreError('Monitor not found.', 404);
       const { rows } = await client.query<CheckRow>(`SELECT ${checkColumns} FROM checks WHERE monitor_id=$1
         AND checked_at >= now() - $2 * interval '1 hour' ORDER BY checked_at, id`, [id, hours]);
@@ -150,15 +158,15 @@ export class PostgresStore implements MonitorStore {
     return rows.map(row => row.id);
   }
 
-  async claimCheck(id: string, manual: boolean): Promise<CheckClaim | null> {
+  async claimCheck(id: string, manual: boolean, scope: ClientScope = null): Promise<CheckClaim | null> {
     const token = randomUUID();
     const { rows: [row] } = await this.pool.query<MonitorRow>(`UPDATE monitors SET check_lease_token=$3,
       check_lease_until=now() + interval '60 seconds' WHERE id IN (
-        SELECT id FROM monitors WHERE id=$1 AND (check_lease_until IS NULL OR check_lease_until <= now())
+        SELECT id FROM monitors WHERE id=$1 AND ($4::text[] IS NULL OR client_id=ANY($4)) AND (check_lease_until IS NULL OR check_lease_until <= now())
         AND ($2 OR (NOT paused AND (next_check_at IS NULL OR next_check_at <= now()))) FOR UPDATE SKIP LOCKED
-      ) RETURNING ${monitorColumns}`, [id, manual, token]);
+      ) RETURNING ${monitorColumns}`, [id, manual, token, scope]);
     if (!row) {
-      const existing = await this.getMonitor(id);
+      const existing = await this.getMonitor(id, scope);
       if (!existing) throw new StoreError('Monitor not found.', 404);
       return null;
     }
@@ -181,13 +189,13 @@ export class PostgresStore implements MonitorStore {
       if (result.resolveIncident) await resolveIncident(client, monitor.id, check.checkedAt);
       if (result.incident) {
         const incident = result.incident;
-        await client.query(`INSERT INTO incidents (id, monitor_id, monitor_name, started_at, resolved_at, reason)
-          VALUES ($1,$2,$3,$4,$5,$6)`, [incident.id, incident.monitorId, incident.monitorName, incident.startedAt, incident.resolvedAt, incident.reason]);
+        await client.query(`INSERT INTO incidents (id, monitor_id, monitor_name, started_at, resolved_at, reason, client_id)
+          VALUES ($1,$2,$3,$4,$5,$6,$7)`, [incident.id, incident.monitorId, incident.monitorName, incident.startedAt, incident.resolvedAt, incident.reason, monitor.clientId]);
       }
       if (result.notification) {
         const event = result.notification;
-        await client.query(`INSERT INTO notifications (id, monitor_id, monitor_name, type, created_at, message)
-          VALUES ($1,$2,$3,$4,$5,$6)`, [event.id, event.monitorId, event.monitorName, event.type, event.createdAt, event.message]);
+        await client.query(`INSERT INTO notifications (id, monitor_id, monitor_name, type, created_at, message, client_id)
+          VALUES ($1,$2,$3,$4,$5,$6,$7)`, [event.id, event.monitorId, event.monitorName, event.type, event.createdAt, event.message, monitor.clientId]);
         if (webhookConfigured) await client.query('INSERT INTO notification_outbox (notification_id) VALUES ($1)', [event.id]);
       }
       await limitChecks(client, monitor.id);

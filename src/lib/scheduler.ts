@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { probe } from './probe';
 import { store } from './store';
 import { ApiError } from './monitors';
-import { isStoreError } from './store-contract';
+import { isStoreError, type ClientScope } from './store-contract';
 import type { Check, NotificationEvent } from './types';
 
 const MAX_CONCURRENT = 5;
@@ -58,8 +58,8 @@ async function drainWebhooks() {
   }
 }
 
-async function execute(id: string, manual: boolean): Promise<Check> {
-  const claim = await store.claimCheck(id, manual);
+async function execute(id: string, manual: boolean, scope: ClientScope): Promise<Check> {
+  const claim = await store.claimCheck(id, manual, scope);
   if (!claim) throw new ApiError('Monitor is busy or no longer due. Try again shortly.', 409);
   const result = await probe(claim.monitor);
   const check: Check = { ...result, id: randomUUID(), monitorId: id, checkedAt: new Date().toISOString() };
@@ -68,14 +68,14 @@ async function execute(id: string, manual: boolean): Promise<Check> {
   return check;
 }
 
-export function runCheck(id: string, manual = true): Promise<Check> {
+export function runCheck(id: string, manual = true, scope: ClientScope = null): Promise<Check> {
   if (scheduler.stopping) return Promise.reject(new ApiError('Scheduler is stopping. Try again shortly.', 503));
   const existing = scheduler.running.get(id);
   if (existing) return existing;
   if (scheduler.running.size >= MAX_CONCURRENT) {
     return Promise.reject(new ApiError('All check slots are busy. Try again shortly.', 429));
   }
-  const operation = execute(id, manual).finally(() => scheduler.running.delete(id));
+  const operation = execute(id, manual, scope).finally(() => scheduler.running.delete(id));
   scheduler.running.set(id, operation);
   return operation;
 }

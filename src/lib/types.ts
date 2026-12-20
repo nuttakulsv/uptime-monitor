@@ -4,6 +4,7 @@ export interface MonitorInput {
   name: string;
   url: string;
   client: string;
+  clientId?: string;
   intervalSec: number;
   timeoutMs: number;
   failureThreshold: number;
@@ -38,6 +39,7 @@ export interface Incident {
   id: string;
   monitorId: string;
   monitorName: string;
+  clientId?: string | null;
   startedAt: string;
   resolvedAt: string | null;
   reason: string;
@@ -47,6 +49,7 @@ export interface NotificationEvent {
   id: string;
   monitorId: string;
   monitorName: string;
+  clientId?: string | null;
   type: 'down' | 'recovered';
   createdAt: string;
   message: string;

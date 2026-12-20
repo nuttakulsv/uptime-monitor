@@ -2,7 +2,7 @@
 
 ระบบติดตามเว็บไซต์และ HTTP API ของลูกค้าหลายรายในหน้าเดียว สร้างด้วย Next.js App Router และ TypeScript
 
-**Draft 2** รองรับ PostgreSQL สำหรับจัดเก็บข้อมูลและประสานการตรวจสอบระหว่างหลาย Node.js process พร้อมโหมด JSON เดิมสำหรับใช้งานบนเครื่อง เซิร์ฟเวอร์ตรวจสอบเว็บไซต์ตามรอบเวลาและบันทึกผลไว้แม้ปิดหน้า Dashboard
+**Draft 3** รองรับบัญชีผู้ใช้และสิทธิ์ตามลูกค้า รายงาน SLA แบบ sampled จากผลตรวจ และ PostgreSQL สำหรับจัดเก็บข้อมูลและประสานการตรวจสอบระหว่างหลาย Node.js process เซิร์ฟเวอร์ตรวจสอบเว็บไซต์ตามรอบเวลาและบันทึกผลไว้แม้ปิดหน้า Dashboard
 
 ## เริ่มใช้งาน
 
@@ -10,10 +10,9 @@
 
 ```bash
 npm ci
-npm run dev
 ```
 
-เปิด [http://127.0.0.1:3000](http://127.0.0.1:3000) จากนั้นกด Add monitor และกรอกชื่อเว็บไซต์, ชื่อลูกค้า (ถ้ามี) และ URL เช่น `https://example.com/health`
+ตั้งค่า PostgreSQL และสร้างบัญชี admin ตามขั้นตอนด้านล่าง เปิด [http://127.0.0.1:3000](http://127.0.0.1:3000) แล้วเข้าสู่ระบบเพื่อเพิ่มลูกค้าและ monitor โดยเลือกเจ้าของ monitor และกรอก URL เช่น `https://example.com/health`
 
 สำหรับการเปิดใช้งานต่อเนื่อง
 
@@ -78,7 +77,23 @@ npm run dev
 
 หากต้องเปลี่ยนพอร์ตหรือรหัสผ่านของ local database ก่อนเริ่มครั้งแรก ให้กำหนด environment variables `POSTGRES_PORT` หรือ `POSTGRES_PASSWORD` ใน shell และปรับ `DATABASE_URL` ให้ตรงกัน ฐานข้อมูลที่สร้างแล้วจะเก็บรหัสผ่านเดิมจนกว่าจะเปลี่ยนใน PostgreSQL
 
-หากไม่ได้กำหนด `DATABASE_URL` ระบบจะใช้ JSON ตามเดิม หากกำหนดแล้วแต่เชื่อมต่อไม่ได้ ระบบจะแจ้งข้อผิดพลาดโดยไม่สลับไปเขียน JSON
+Draft 3 ต้องกำหนด `DATABASE_URL` เพื่อใช้บัญชีและ Dashboard ที่มีการควบคุมสิทธิ์ หากไม่ได้กำหนดหรือเชื่อมต่อไม่ได้ API ที่ต้องเข้าสู่ระบบจะใช้งานไม่ได้ ให้เก็บ snapshot JSON เดิมไว้และนำเข้าฐานข้อมูลตามขั้นตอนด้านล่าง
+
+### ตั้งค่าบัญชีแรกและสิทธิ์การเข้าถึง
+
+ไม่มีบัญชีหรือรหัสผ่านเริ่มต้น หลังจากเริ่ม PostgreSQL ให้เปิดการตั้งค่าบัญชีแรกบนเครื่องที่เชื่อถือได้ โดยเพิ่ม `PULSEWATCH_ALLOW_LOCAL_SETUP=true` ใน `.env.local` แล้วเริ่ม Next.js เปิด Dashboard ผ่าน localhost และเลือกอีเมลกับรหัสผ่านของ Admin (12–128 ตัวอักษร) เมื่อตั้งค่าเสร็จแล้วให้ลบตัวแปรดังกล่าวและ restart เว็บ การตั้งค่าบัญชีแรกจะทำได้เฉพาะเมื่อยังไม่มีบัญชีในฐานข้อมูล
+
+| Role | สิทธิ์ |
+| --- | --- |
+| Admin | ดูและจัดการทุกลูกค้า Monitor และบัญชีผู้ใช้ |
+| Operator | ดูและจัดการ Monitor ของลูกค้าที่ได้รับมอบหมาย รวมถึง Check now |
+| Viewer | อ่าน Dashboard ประวัติ และรายงานของลูกค้าที่ได้รับมอบหมาย |
+
+Admin สามารถสร้างบัญชี ปรับสิทธิ์ หรือปิดบัญชี Operator และ Viewer ที่ยังไม่ได้รับมอบหมายลูกค้าจะมีขอบเขตการเข้าถึงว่างเปล่า ระบบจะรักษา Admin ที่เปิดใช้งานอย่างน้อยหนึ่งบัญชี การเปลี่ยนบัญชีหรือสิทธิ์ลูกค้าจะยกเลิก session ของบัญชีนั้น ให้เข้าสู่ระบบใหม่ รหัสผ่านจัดเก็บเป็น salted scrypt hash และ session ที่มีอายุ 12 ชั่วโมงใช้ cookie HttpOnly, SameSite=Lax พร้อมจำกัดการลองเข้าสู่ระบบผิดซ้ำ
+
+Monitor ต้องมีลูกค้าเจ้าของหนึ่งรายและไม่สามารถเปลี่ยนเจ้าของหลังสร้างได้ ชื่อ Client เปลี่ยนได้โดย ID คงเดิม ลูกค้าที่มี Monitor, ประวัติ incident/notification หรือผู้ใช้ที่ได้รับมอบหมายจะลบไม่ได้
+
+หากเปิดเว็บผ่าน reverse proxy ให้ใช้ HTTPS และกำหนด `PULSEWATCH_SECURE_COOKIES=true` ปิด local setup หลังสร้าง Admin และจำกัดการเข้าถึงฐานข้อมูล
 
 ### แยก process สำหรับ Worker
 
@@ -112,7 +127,7 @@ npm run db:import
 
 ตัวนำเข้าจะตรวจสอบข้อมูลก่อนบันทึกใน transaction เดียว รักษา ID, เวลา, สถานะ monitor, ประวัติ check, incident, notification, revision ที่มีอยู่ และคิว webhook ที่ยังรอส่งพร้อมจำนวนครั้งที่เคยพยายามส่ง ถ้าข้อมูลรุ่นเดิมไม่มี revision ระบบจะสร้างให้ใหม่ การ import ไฟล์เดิมทุกไบต์ซ้ำจะไม่มีผลต่อข้อมูลในฐานข้อมูล แม้ monitor ถูกลบหรือ webhook ถูกส่งไปแล้ว หากเป็นไฟล์ที่ต่างจากเดิมหรือฐานข้อมูลมีข้อมูลอยู่ ระบบจะปฏิเสธการ import เพื่อป้องกันการเขียนทับข้อมูล ไฟล์ต้นทางจะยังคงอยู่โดยไม่ถูกแก้ไข
 
-เมื่อ import สำเร็จ ให้เริ่ม Next.js ด้วย `npm run dev` หรือ `npm run build` และ `npm start` แล้วตรวจดู Dashboard
+เมื่อ import สำเร็จ ให้เริ่ม Next.js ด้วย `npm run dev` หรือ `npm run build` และ `npm start` แล้วตั้งค่าบัญชีแรกเพื่อตรวจดู Dashboard ชื่อลูกค้าเดิมจะถูกนำมาใช้เป็น Client และ Monitor ที่ไม่มีชื่อจะอยู่ในกลุ่ม Unassigned ส่วน incidents/notifications ของ Monitor ที่ถูกลบไปแล้วและไม่ทราบเจ้าของจะเห็นได้เฉพาะ Admin
 
 ## การตั้งค่า
 
@@ -127,6 +142,8 @@ cp .env.example .env.local
 | `DATABASE_URL` | Connection string ของ PostgreSQL หากไม่ได้กำหนดจะใช้ JSON |
 | `MONITOR_DATA_DIR` | โฟลเดอร์สำหรับไฟล์ `state.json` และนำเข้าข้อมูล ค่าเริ่มต้น `data` |
 | `MONITOR_WEBHOOK_URL` | URL ของระบบรับ webhook ที่ผู้ใช้ตั้งค่าไว้ (ไม่บังคับ) |
+| `PULSEWATCH_ALLOW_LOCAL_SETUP` | ตั้งเป็น `true` ชั่วคราวสำหรับสร้าง Admin คนแรกบน localhost |
+| `PULSEWATCH_SECURE_COOKIES` | ตั้งเป็น `true` หากใช้ HTTPS ผ่าน reverse proxy |
 | `MONITOR_SCHEDULER_ENABLED` | ตั้งเป็น `false` ใน web process เพื่อใช้ Worker แยก ค่าเริ่มต้นคือเปิด scheduler ใน web process |
 | `MONITOR_ALLOW_PRIVATE` | ตั้งเป็น `true` เพื่ออนุญาตการตรวจ URL ใน private network หรือ localhost |
 
@@ -167,6 +184,9 @@ flowchart LR
 - `src/lib/postgres-store.ts` — PostgreSQL persistence และ transaction สำหรับการตรวจและส่ง webhook
 - `db/migrations/` — PostgreSQL schema migrations
 - `scripts/import-json.ts` — นำเข้าข้อมูล Draft 1
+- `src/lib/auth.ts` — การเข้าสู่ระบบ, session และการตรวจสิทธิ์
+- `src/lib/admin.ts` — จัดการบัญชีและลูกค้า
+- `src/lib/reports.ts` — รายงาน SLA ตามสิทธิ์
 - `src/lib/probe.ts` — HTTP(S) probe
 - `src/instrumentation.ts` — เริ่ม background monitoring ใน Node.js runtime
 - `scripts/worker.ts` — รัน scheduler เป็น process แยก
@@ -175,6 +195,16 @@ flowchart LR
 
 | Method | Endpoint | หน้าที่ |
 | --- | --- | --- |
+| GET | `/api/auth/me` | สถานะ session และลูกค้าที่มีสิทธิ์ |
+| POST | `/api/auth/setup` | ตั้งค่าบัญชี Admin ครั้งแรกบน localhost |
+| POST | `/api/auth/login` | เข้าสู่ระบบ |
+| POST | `/api/auth/logout` | ออกจากระบบและยกเลิก session |
+| GET | `/api/clients` | ดูลูกค้าที่มีสิทธิ์ |
+| POST | `/api/clients` | เพิ่ม Client (Admin) |
+| PATCH/DELETE | `/api/clients/[id]` | แก้ไขหรือลบ Client (Admin) |
+| GET/POST | `/api/users` | ดูหรือเพิ่มบัญชี (Admin) |
+| PATCH | `/api/users/[id]` | แก้ไขสิทธิ์หรือปิดบัญชี (Admin) |
+| GET | `/api/reports?from=<ISO>&to=<ISO>&clientId=<id>` | รายงาน SLA ตามสิทธิ์และช่วงเวลา |
 | GET | `/api/dashboard` | สรุป monitor, ผลตรวจ 24 ชั่วโมง, incidents และ notifications |
 | GET | `/api/monitors` | ดูรายการ monitor |
 | POST | `/api/monitors` | เพิ่ม monitor |
@@ -188,11 +218,17 @@ flowchart LR
 
 ระบบออกแบบสำหรับ Next.js แบบ long-running Node.js process โดย scheduler ทำงานเบื้องหลังและประสานงานผ่าน storage ในโหมด PostgreSQL สามารถเปิดหลาย instance ที่เชื่อมต่อฐานข้อมูลเดียวกันได้ โดยใช้ transaction, lease ที่มีวันหมดอายุ และ revision เพื่อป้องกันการบันทึกผลซ้ำ การบันทึกผลตรวจจากการตั้งค่าเก่า และการเปิด incident ซ้ำ หาก process หยุดกะทันหัน instance อื่นจะรับงานต่อได้เมื่อ lease หมดอายุ การตรวจและการส่ง webhook จะหยุดลงเมื่อไม่มี process ทำงานอยู่
 
-โหมด JSON รองรับ process เดียว ให้เก็บโฟลเดอร์ข้อมูลไว้บน persistent disk สำหรับโหมด PostgreSQL ให้เก็บข้อมูลฐานข้อมูลบน persistent storage และสำรองข้อมูลตามรอบที่เหมาะสม
+Draft 3 ใช้ PostgreSQL สำหรับ Dashboard, API และ Worker ให้เก็บฐานข้อมูลบน persistent storage และสำรองข้อมูลตามรอบที่เหมาะสม ไฟล์ JSON ของ Draft 1 สามารถนำเข้าผ่านคำสั่ง db:import
 
-Dashboard และ API รับการเชื่อมต่อบน loopback โดยค่าเริ่มต้น ในดราฟนี้ยังไม่มีการยืนยันตัวตน หากเปิดให้ทีมใช้งานผ่านเครือข่าย ควรเพิ่ม authentication และ authorization ก่อน
+Dashboard และ API รับการเชื่อมต่อบน loopback โดยค่าเริ่มต้น และต้องมีบัญชีกับสิทธิ์ที่เหมาะสม หากเปิดให้ทีมใช้งานผ่านเครือข่าย ให้กำหนด HTTPS และเปิด Secure cookie
 
 Uptime 24 ชั่วโมงเป็นสัดส่วนของผลตรวจที่เกิดขึ้นจริง หากยังไม่มีผลตรวจจะแสดงว่ายังไม่มีข้อมูล ระบบบันทึกประวัติผลตรวจย้อนหลังสูงสุด 7 วัน (สูงสุด 60,480 ผลต่อ monitor) รวมถึง incident ที่ปิดและ notifications ย้อนหลัง 7 วัน ส่วน incident ที่ยังเปิดอยู่จะเก็บไว้จนกว่าจะปิด
+
+## รายงาน SLA
+
+รายงานต่อ Client เลือกช่วงเวลาได้ย้อนหลังสูงสุด 7 วัน ค่าเริ่มต้น 24 ชั่วโมง ช่วงเวลาเป็นแบบรวมเวลาเริ่มต้นแต่ไม่รวมเวลาสิ้นสุด รายงานแสดงจำนวน check, จำนวนสำเร็จ, uptime (%), latency เฉลี่ยและ p95 ของ check ที่สำเร็จและมีค่า latency, จำนวน incident ที่ทับซ้อนช่วงเวลานั้น และสถานะเทียบ SLA target โดยใช้ค่าที่ยังไม่ปัดเศษ
+
+Uptime เป็นจำนวน check ที่สำเร็จหารด้วยจำนวน check ทั้งหมด คิดเป็นเปอร์เซ็นต์ เมื่อไม่มีตัวอย่าง ค่า uptime และการเทียบ target ว่างไว้ ภาพรวมทุก Client ถ่วงน้ำหนักด้วยจำนวน check จริง รวมผลจาก Check now เป็น sampled uptime ที่คำนวณจากผลตรวจ ณ เวลาที่เกิดขึ้น ประวัติ check จะถูกลบเมื่อ Monitor ถูกลบหรือเปลี่ยน URL ส่วน incident ที่ยังมี snapshot จะถูกนับตามช่วงเวลาที่ทับซ้อน Admin สามารถดูจำนวน incident เก่าที่ไม่ทราบเจ้าของได้เมื่อเลือกทุก Client
 
 ## Draft 2 — PostgreSQL
 
@@ -201,7 +237,11 @@ Uptime 24 ชั่วโมงเป็นสัดส่วนของผล�
 - ประสาน scheduler หลาย process ผ่าน transaction และ database leases
 - รองรับ Worker แยกจาก web server
 
-งานใน draft ถัดไป ได้แก่ ระบบบัญชี การแบ่งทีม/ลูกค้าและสิทธิ์เข้าถึง, รายงาน SLA, latency percentiles และช่องทางแจ้งเตือนที่ตั้งค่าได้รายลูกค้า
+## Draft 3 — Accounts & SLA
+
+- บัญชีผู้ใช้และการควบคุมสิทธิ์ตาม Client (Admin, Operator, Viewer)
+- รายงาน sampled uptime, SLA target, latency เฉลี่ยและ p95
+- งานใน draft ถัดไป ได้แก่ ช่องทางแจ้งเตือนที่ตั้งค่าได้รายลูกค้า
 
 ## ตรวจสอบโค้ด
 

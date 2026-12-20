@@ -1,12 +1,13 @@
 import { handle, json } from '@/lib/api';
+import { requireActor, scopeFor } from '@/lib/auth';
 import { store } from '@/lib/store';
 import type { DashboardData } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(request: Request) {
   return handle(async () => {
-    const snapshot = await store.dashboard();
+    const snapshot = await store.dashboard(scopeFor(await requireActor(request)));
     const data: DashboardData = {
       ...snapshot,
       storageBackend: store.backend,
