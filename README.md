@@ -285,3 +285,21 @@ Uptime เป็นจำนวน check ที่สำเร็จหารด
 npm run typecheck
 npm run build
 ```
+
+## ดู uptime ย้อนหลังและ error budget
+
+ผลตรวจรายครั้งเก็บไว้ 7 วัน แต่ยอดสรุปรายวันของแต่ละ monitor เก็บไว้ 400 วัน จึงดู SLO ระยะยาวได้
+
+```bash
+npm run slo -- 90
+```
+
+คำสั่งนี้พิมพ์ตาราง Markdown ของ uptime, error budget ที่ใช้ไป และจำนวน incident วันนับตาม UTC และถ้าเปลี่ยน URL ของ monitor ยอดสรุปจะเริ่มนับใหม่
+
+## ทดสอบ
+
+```bash
+npm test
+```
+
+ชุดทดสอบเปิด PostgreSQL ของตัวเองในโฟลเดอร์ชั่วคราวที่พอร์ต 54391 ไม่แตะข้อมูลใน `data/postgres` เปลี่ยนพอร์ตได้ด้วย `TEST_POSTGRES_PORT`
