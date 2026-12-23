@@ -1,3 +1,5 @@
+ALTER TABLE monitors ADD COLUMN url_changed_at timestamptz;
+
 -- Raw checks are deleted after 7 days. One row per monitor and UTC day is small enough to keep.
 CREATE TABLE daily_uptime (
     monitor_id text NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,

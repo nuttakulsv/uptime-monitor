@@ -114,6 +114,7 @@ export class PostgresStore implements MonitorStore {
       const { monitor, targetChanged } = applyMonitorUpdate(monitorFromRow(row), { ...input, clientId: row.clientId, client: row.client }, now);
       await writeMonitor(client, monitor, newRevision);
       if (targetChanged) {
+        await client.query('UPDATE monitors SET url_changed_at=$2 WHERE id=$1', [id, now]);
         await client.query('DELETE FROM checks WHERE monitor_id=$1', [id]);
         await client.query('DELETE FROM daily_uptime WHERE monitor_id=$1', [id]);
         await resolveIncident(client, id, now);
@@ -243,7 +244,7 @@ export class PostgresStore implements MonitorStore {
       await pruneAlertDeliveries(client);
       await client.query("DELETE FROM checks WHERE checked_at < now() - interval '7 days'");
       await client.query("DELETE FROM incidents WHERE resolved_at < now() - interval '400 days'");
-      await client.query("DELETE FROM daily_uptime WHERE day < now() - interval '400 days'");
+      await client.query("DELETE FROM daily_uptime WHERE day <= (now() AT TIME ZONE 'UTC')::date - 400");
       await client.query("DELETE FROM notifications WHERE created_at < now() - interval '7 days'");
       await client.query("DELETE FROM notification_outbox WHERE attempts >= 3 AND (lease_until IS NULL OR lease_until <= now())");
       await client.query(`DELETE FROM checks c USING (
