@@ -114,7 +114,9 @@ export class PostgresStore implements MonitorStore {
       const { monitor, targetChanged } = applyMonitorUpdate(monitorFromRow(row), { ...input, clientId: row.clientId, client: row.client }, now);
       await writeMonitor(client, monitor, newRevision);
       if (targetChanged) {
+        await client.query('UPDATE monitors SET url_changed_at=$2 WHERE id=$1', [id, now]);
         await client.query('DELETE FROM checks WHERE monitor_id=$1', [id]);
+        await client.query('DELETE FROM daily_uptime WHERE monitor_id=$1', [id]);
         await resolveIncident(client, id, now);
       }
       return monitor;
@@ -186,6 +188,10 @@ export class PostgresStore implements MonitorStore {
       const result = applyCheck(monitor, check, recent.rows.reverse().map(checkFromRow));
       await client.query(`INSERT INTO checks (id, monitor_id, checked_at, ok, status_code, latency_ms, error, ssl_expires_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [check.id, check.monitorId, check.checkedAt, check.ok, check.statusCode, check.latencyMs, check.error, check.sslExpiresAt]);
+      await client.query(`INSERT INTO daily_uptime (monitor_id, day, samples, successes)
+        VALUES ($1, ($2::timestamptz AT TIME ZONE 'UTC')::date, 1, $3) ON CONFLICT (monitor_id, day)
+        DO UPDATE SET samples=daily_uptime.samples+1, successes=daily_uptime.successes+excluded.successes`,
+      [check.monitorId, check.checkedAt, check.ok ? 1 : 0]);
       await writeMonitor(client, result.monitor, claim.revision);
       if (result.resolveIncident) await resolveIncident(client, monitor.id, check.checkedAt);
       if (result.incident) {
@@ -237,7 +243,8 @@ export class PostgresStore implements MonitorStore {
     await transaction(this.pool, async client => {
       await pruneAlertDeliveries(client);
       await client.query("DELETE FROM checks WHERE checked_at < now() - interval '7 days'");
-      await client.query("DELETE FROM incidents WHERE resolved_at < now() - interval '7 days'");
+      await client.query("DELETE FROM incidents WHERE resolved_at < now() - interval '400 days'");
+      await client.query("DELETE FROM daily_uptime WHERE day <= (now() AT TIME ZONE 'UTC')::date - 400");
       await client.query("DELETE FROM notifications WHERE created_at < now() - interval '7 days'");
       await client.query("DELETE FROM notification_outbox WHERE attempts >= 3 AND (lease_until IS NULL OR lease_until <= now())");
       await client.query(`DELETE FROM checks c USING (

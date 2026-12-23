@@ -7,6 +7,8 @@
     "build": "next build",
     "start": "next start --hostname 127.0.0.1",
     "typecheck": "next typegen && tsc --noEmit",
+    "test": "tsx --test --test-concurrency=1 test/*.test.ts",
+    "slo": "tsx scripts/slo.ts",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:import": "tsx scripts/import-json.ts",
     "db:local": "node scripts/local-postgres.mjs",

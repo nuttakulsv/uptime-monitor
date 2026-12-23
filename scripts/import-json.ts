@@ -203,6 +203,9 @@ async function importSnapshot(client: PoolClient, source: ReturnType<typeof pars
     await insertRows(client, 'checks', [
       'id', 'monitor_id', 'checked_at', 'ok', 'status_code', 'latency_ms', 'error', 'ssl_expires_at',
     ], source.checks.map(snakeCase));
+    await client.query(`INSERT INTO daily_uptime (monitor_id, day, samples, successes)
+      SELECT monitor_id, (checked_at AT TIME ZONE 'UTC')::date, count(*), count(*) FILTER (WHERE ok)
+      FROM checks GROUP BY 1, 2`);
     await insertRows(client, 'incidents', [
       'id', 'monitor_id', 'monitor_name', 'started_at', 'resolved_at', 'reason', 'client_id',
     ], source.incidents.map(incident => ({ ...snakeCase(incident), client_id: monitorClients.get(incident.monitorId) ?? null })));
