@@ -44,7 +44,7 @@ export async function sloReport(pool: Pool, days: number): Promise<SloRow[]> {
 
 /** Rounded down, so 99.899% never prints as a met 99.9% target. */
 const floor = (value: number, digits: number) => (Math.floor(value * 10 ** digits + 1e-6) / 10 ** digits).toFixed(digits);
-const tableCell = (value: string) => value.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r\n?|\n/g, ' ');
+const tableCell = (value: string) => value.replaceAll('\\', String.raw`\\`).replace(/\|/g, '\\|').replace(/\r\n?|\n/g, ' ');
 
 export function sloMarkdown(rows: SloRow[], days: number) {
   return [
